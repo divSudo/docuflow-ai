@@ -13,6 +13,7 @@ import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { Construct } from 'constructs';
+import * as path from 'path';
 
 interface WorkflowStackProps extends cdk.StackProps {
   stage: string;
@@ -46,13 +47,15 @@ export class WorkflowStack extends cdk.Stack {
 
     // ── Lambda: Intake ──
     this.intakeLambda = new lambdaNode.NodejsFunction(this, 'IntakeLambda', {
-      entry: '../../services/document-intake/handler.ts',
+      entry: path.join(__dirname, '../../../services/document-intake/handler.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_20_X,
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
       environment: commonEnv,
       bundling,
+      projectRoot: path.join(__dirname, '../../..'),
+      depsLockFilePath: path.join(__dirname, '../../../package-lock.json'),
       description: 'POST /documents — accepts upload, writes to S3, publishes to EventBridge',
     });
     props.documentBucket.grantPut(this.intakeLambda);
@@ -60,26 +63,30 @@ export class WorkflowStack extends cdk.Stack {
 
     // ── Lambda: Text Extractor ──
     const extractorLambda = new lambdaNode.NodejsFunction(this, 'ExtractorLambda', {
-      entry: '../../services/text-extractor/handler.ts',
+      entry: path.join(__dirname, '../../../services/text-extractor/handler.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_20_X,
       timeout: cdk.Duration.minutes(5),
       memorySize: 512,
       environment: commonEnv,
       bundling,
+      projectRoot: path.join(__dirname, '../../..'),
+      depsLockFilePath: path.join(__dirname, '../../../package-lock.json'),
     });
     props.documentBucket.grantRead(extractorLambda);
     props.jobTable.grantWriteData(extractorLambda);
 
     // ── Lambda: AI Analyzer (Bedrock) ──
     const aiAnalyzerLambda = new lambdaNode.NodejsFunction(this, 'AiAnalyzerLambda', {
-      entry: '../../services/ai-analyzer/handler.ts',
+      entry: path.join(__dirname, '../../../services/ai-analyzer/handler.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_20_X,
       timeout: cdk.Duration.minutes(3),
       memorySize: 512,
       environment: { ...commonEnv, BEDROCK_MODEL_ID: 'anthropic.claude-3-haiku-20240307-v1:0' },
       bundling,
+      projectRoot: path.join(__dirname, '../../..'),
+      depsLockFilePath: path.join(__dirname, '../../../package-lock.json'),
       description: 'Calls AWS Bedrock Claude for document summarization + classification',
     });
     // Least-privilege: only invoke this specific Bedrock model
@@ -94,26 +101,30 @@ export class WorkflowStack extends cdk.Stack {
 
     // ── Lambda: Notifier ──
     const notifierLambda = new lambdaNode.NodejsFunction(this, 'NotifierLambda', {
-      entry: '../../services/notifier/handler.ts',
+      entry: path.join(__dirname, '../../../services/notifier/handler.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_20_X,
       timeout: cdk.Duration.seconds(30),
       memorySize: 128,
       environment: commonEnv,
       bundling,
+      projectRoot: path.join(__dirname, '../../..'),
+      depsLockFilePath: path.join(__dirname, '../../../package-lock.json'),
     });
     props.notificationTopic.grantPublish(notifierLambda);
     props.jobTable.grantWriteData(notifierLambda);
 
     // ── Lambda: Query API ──
     this.queryLambda = new lambdaNode.NodejsFunction(this, 'QueryLambda', {
-      entry: '../../services/query-api/handler.ts',
+      entry: path.join(__dirname, '../../../services/query-api/handler.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_20_X,
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
       environment: commonEnv,
       bundling,
+      projectRoot: path.join(__dirname, '../../..'),
+      depsLockFilePath: path.join(__dirname, '../../../package-lock.json'),
     });
     props.jobTable.grantReadData(this.queryLambda);
     props.resultsBucket.grantRead(this.queryLambda);
@@ -144,8 +155,9 @@ export class WorkflowStack extends cdk.Stack {
     const failure = new sfn.Fail(this, 'JobFailed', { cause: 'Processing failed — check CloudWatch' });
 
     // Wire the workflow
-    extractStep.addCatch(notifyFailure.next(failure), { resultPath: '$.error' });
-    analyzeStep.addCatch(notifyFailure.next(failure), { resultPath: '$.error' });
+    notifyFailure.next(failure); // wire once
+    extractStep.addCatch(notifyFailure, { resultPath: '$.error' });
+    analyzeStep.addCatch(notifyFailure, { resultPath: '$.error' });
 
     const definition = extractStep.next(analyzeStep).next(notifySuccess).next(success);
 

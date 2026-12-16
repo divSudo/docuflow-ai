@@ -27,7 +27,7 @@ export class ApiStack extends cdk.Stack {
         accessLogDestination: new apigateway.LogGroupLogDestination(logGroup),
         accessLogFormat: apigateway.AccessLogFormat.jsonWithStandardFields(),
         metricsEnabled: true,
-        tracingEnabled: true, // X-Ray
+        tracingEnabled: true,
         throttlingRateLimit: 100,
         throttlingBurstLimit: 200,
       },
@@ -38,8 +38,12 @@ export class ApiStack extends cdk.Stack {
       },
     });
 
-    // API key + usage plan for auth
-    const apiKey = api.addApiKey('DocuFlowApiKey', { apiKeyName: 'docuflow-key-' + props.stage });
+    // API key + usage plan
+    const apiKey = api.addApiKey('DocuFlowApiKey', {
+      apiKeyName: 'docuflow-key-' + props.stage,
+      description: 'DocuFlow API key',
+    });
+
     const plan = api.addUsagePlan('UsagePlan', {
       name: 'docuflow-plan-' + props.stage,
       throttle: { rateLimit: 100, burstLimit: 200 },
@@ -52,22 +56,20 @@ export class ApiStack extends cdk.Stack {
     const documents = api.root.addResource('documents');
     documents.addMethod('POST', new apigateway.LambdaIntegration(props.intakeLambda), {
       apiKeyRequired: true,
-      requestValidator: new apigateway.RequestValidator(this, 'BodyValidator', {
-        restApi: api, validateRequestBody: true,
-      }),
     });
 
     // GET /documents?status=PENDING
     documents.addMethod('GET', new apigateway.LambdaIntegration(props.queryLambda), {
       apiKeyRequired: true,
-      requestParameters: { 'method.request.querystring.status': false },
     });
 
     // GET /documents/{jobId}
     const job = documents.addResource('{jobId}');
-    job.addMethod('GET', new apigateway.LambdaIntegration(props.queryLambda), { apiKeyRequired: true });
+    job.addMethod('GET', new apigateway.LambdaIntegration(props.queryLambda), {
+      apiKeyRequired: true,
+    });
 
     new cdk.CfnOutput(this, 'ApiUrl', { value: api.url, description: 'Base API URL' });
-    new cdk.CfnOutput(this, 'ApiKeyId', { value: apiKey.keyId, description: 'API Key ID (get value from console)' });
+    new cdk.CfnOutput(this, 'ApiKeyId', { value: apiKey.keyId, description: 'API Key ID' });
   }
 }

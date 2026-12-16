@@ -4,23 +4,20 @@ import { DynamoDBClient, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { WorkflowInput, AIAnalysisResult, DocumentType } from '../../shared/types';
 
 const bedrock = new BedrockRuntimeClient({ region: process.env.REGION });
-const s3 = new S3Client({ region: process.env.REGION });
+const s3  = new S3Client({ region: process.env.REGION });
 const ddb = new DynamoDBClient({ region: process.env.REGION });
 
 const MODEL_ID = process.env.BEDROCK_MODEL_ID!;
 
 export const handler = async (event: WorkflowInput & { extraction: { Payload: { rawText: string } } }) => {
-  const { jobId, s3Bucket } = event;
-  const rawText = event.extraction.Payload.rawText;
+  const { jobId } = event;
+  const rawText = event.extraction?.Payload?.rawText ?? '';
 
-  // Update job status
   await updateJobStatus(jobId, 'ANALYZING');
 
-  // Build structured prompt for Bedrock
-  const prompt = buildAnalysisPrompt(rawText);
+  const prompt = buildPrompt(rawText);
 
-  // Call Bedrock (Claude claude-3-haiku)
-  const bedrockResponse = await bedrock.send(new InvokeModelCommand({
+  const bedrockResp = await bedrock.send(new InvokeModelCommand({
     modelId: MODEL_ID,
     contentType: 'application/json',
     accept: 'application/json',
@@ -31,19 +28,19 @@ export const handler = async (event: WorkflowInput & { extraction: { Payload: { 
     }),
   }));
 
-  const responseBody = JSON.parse(Buffer.from(bedrockResponse.body).toString());
-  const aiText = responseBody.content[0].text;
+  const body    = JSON.parse(Buffer.from(bedrockResp.body).toString());
+  const aiText: string = body.content[0].text;
 
-  // Parse structured JSON response from Claude
-  let parsed: any;
+  // Extract JSON — Claude wraps it in code fence; use string split instead of regex with backticks
+  let parsed: any = {};
   try {
-    // Claude returns JSON inside markdown code block — extract it
-    const jsonMatch = aiText.match(/```json
-([sS]*?)
-```/) || [null, aiText];
-    parsed = JSON.parse(jsonMatch[1]);
+    const fence  = '``';
+    const start  = aiText.indexOf(fence + 'json');
+    const end    = start > -1 ? aiText.indexOf(fence, start + 7) : -1;
+    const jsonStr = start > -1 && end > -1 ? aiText.slice(start + 7, end).trim() : aiText.trim();
+    parsed = JSON.parse(jsonStr);
   } catch {
-    parsed = { summary: aiText, documentType: 'OTHER', confidence: 0.5, entities: {}, complianceFlags: [] };
+    parsed = { summary: aiText.slice(0, 300), documentType: 'OTHER', confidence: 0.5, entities: {}, complianceFlags: [] };
   }
 
   const result: AIAnalysisResult = {
@@ -60,74 +57,51 @@ export const handler = async (event: WorkflowInput & { extraction: { Payload: { 
     complianceFlags:  parsed.complianceFlags ?? [],
     analyzedAt:       new Date().toISOString(),
     modelId:          MODEL_ID,
-    promptTokens:     responseBody.usage?.input_tokens ?? 0,
-    completionTokens: responseBody.usage?.output_tokens ?? 0,
+    promptTokens:     body.usage?.input_tokens ?? 0,
+    completionTokens: body.usage?.output_tokens ?? 0,
   };
 
-  // Write result JSON to S3
-  const s3ResultKey = `results/${jobId}/analysis.json`;
+  const s3Key = 'results/' + jobId + '/analysis.json';
   await s3.send(new PutObjectCommand({
     Bucket: process.env.RESULTS_BUCKET!,
-    Key: s3ResultKey,
+    Key: s3Key,
     Body: JSON.stringify(result, null, 2),
     ContentType: 'application/json',
   }));
 
-  // Update job in DynamoDB
-  await updateJobStatus(jobId, 'COMPLETE', {
-    documentType: result.documentType,
-    summary: result.summary,
-    s3ResultKey,
-  });
+  await updateJobStatus(jobId, 'COMPLETE', { documentType: result.documentType, summary: result.summary, s3ResultKey: s3Key });
 
   console.log(JSON.stringify({ jobId, documentType: result.documentType, action: 'ai_analysis_complete' }));
-  return { ...event, analysisResult: result, s3ResultKey };
+  return { ...event, analysisResult: result, s3ResultKey: s3Key };
 };
 
-function buildAnalysisPrompt(text: string): string {
-  const truncated = text.slice(0, 8000); // Stay within token limits
-  return `Analyze the following document and return a JSON object with this exact structure:
-
-\`\`\`json
-{
-  "summary": "3-sentence summary of the document",
-  "documentType": "CONTRACT|INVOICE|REPORT|MEDICAL|LEGAL|OTHER",
-  "confidence": 0.95,
-  "entities": {
-    "names": ["person names found"],
-    "dates": ["dates found"],
-    "amounts": ["dollar amounts found"],
-    "organizations": ["company/org names found"]
-  },
-  "complianceFlags": ["PII_DETECTED|CONFIDENTIAL|FINANCIAL_DATA|HEALTH_DATA if present"]
-}
-\`\`\`
-
-Document text:
----
-${truncated}
----
-
-Return only the JSON object, no other text.`;
+function buildPrompt(text: string): string {
+  const truncated = text.slice(0, 8000);
+  return [
+    'Analyze the following document and return a JSON object with this structure:',
+    '{ "summary": "3-sentence summary", "documentType": "CONTRACT|INVOICE|REPORT|MEDICAL|LEGAL|OTHER",',
+    '  "confidence": 0.95, "entities": { "names": [], "dates": [], "amounts": [], "organizations": [] },',
+    '  "complianceFlags": [] }',
+    '',
+    'Document:',
+    '---',
+    truncated,
+    '---',
+    'Return only valid JSON, no markdown fencing.',
+  ].join('\n');
 }
 
 async function updateJobStatus(jobId: string, status: string, extra?: Record<string, string>) {
-  const updates: string[] = ['#s = :s', 'updatedAt = :t'];
+  const exprParts = ['#s = :s', 'updatedAt = :t'];
   const names: Record<string, string> = { '#s': 'status' };
-  const values: Record<string, any> = {
-    ':s': { S: status },
-    ':t': { S: new Date().toISOString() },
-  };
+  const values: Record<string, any> = { ':s': { S: status }, ':t': { S: new Date().toISOString() } };
   if (extra) {
-    Object.entries(extra).forEach(([k, v]) => {
-      updates.push(`${k} = :${k}`);
-      values[`:${k}`] = { S: v };
-    });
+    Object.entries(extra).forEach(([k, v]) => { exprParts.push(k + ' = :' + k); values[':' + k] = { S: v }; });
   }
   await ddb.send(new UpdateItemCommand({
     TableName: process.env.JOB_TABLE!,
     Key: { jobId: { S: jobId } },
-    UpdateExpression: 'SET ' + updates.join(', '),
+    UpdateExpression: 'SET ' + exprParts.join(', '),
     ExpressionAttributeNames: names,
     ExpressionAttributeValues: values,
   }));

@@ -112,12 +112,12 @@ npx cdk bootstrap aws://ACCOUNT_ID/us-east-1
 npx cdk deploy --all
 
 # Test the API
-curl -X POST https://YOUR_API_ID.execute-api.us-east-1.amazonaws.com/prod/documents \
+curl -X POST https://3npp9w39b6.execute-api.us-east-2.amazonaws.com/dev/documents \
   -H "Content-Type: application/json" \
   -d '{"filename": "contract.pdf", "content": "base64_encoded_content", "type": "CONTRACT"}'
 
 # Check job status
-curl https://YOUR_API_ID.execute-api.us-east-1.amazonaws.com/prod/documents/{jobId}
+curl https://3npp9w39b6.execute-api.us-east-2.amazonaws.com/dev/documents/{jobId}
 ```
 
 ---

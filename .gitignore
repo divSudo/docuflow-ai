@@ -1,0 +1,9 @@
+node_modules/
+dist/
+cdk.out/
+.env
+*.js.map
+*.d.ts
+.DS_Store
+*.js
+!jest.config.js
